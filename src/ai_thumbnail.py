@@ -24,10 +24,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import anthropic
 from PIL import Image, ImageChops, ImageStat
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE.parent))
+from src import claude_call  # noqa: E402
 N_FRAMES = 12
 
 SCHEMA = {
@@ -173,6 +174,35 @@ food-review thumbnails do (these rules override the general wording above where 
   surprise ("HIDDEN TACO STAND").
 - highlight_line: index of the line printed in YELLOW (the number/price line if any), or -1.""",
     },
+    # us_college_vlog = US college girl day-in-my-life / GRWM vlogs (Brenda Oliveira, ch6). Ported from the
+    # manual generator used 12 Nov - 18 Dec 2026 (study of the most-viewed niche videos: Nicole Laeno,
+    # Charlotte Elise, Kaitlyn Johnson @ Alabama ...): her face big + a collage of real moments,
+    # white caps headline + an *asterisk* sub-line.
+    "us_college_vlog": {
+        "limits": {"SAT_MIN": 55, "LUM_MAX": 165, "WHITE_MAX": 0.22},
+        "collage": True,
+        "notes": """
+NICHE STYLE - US college girl "day in my life" / GRWM vlogs (study of the most-viewed niche videos
+2026-11-12: Nicole Laeno 3.7M subs, Charlotte Elise, Kaitlyn Johnson @ Alabama, Sydney Serena ...).
+These rules override the general layout wording above where they differ (a collage IS allowed here):
+- The creator's FACE is the hook: she appears big (about half the frame height or more), sharp,
+  smiling or with a lively expression, copied exactly from the face frames. Bright, sunny,
+  colourful, real-phone-photo look, true colours - never dark or cinematic. Her clear face is rare in
+  these vlogs: the frames marked "FACE" were found by a face detector - prefer them for face_frames.
+- Layout = what the niche does: a bright COLLAGE of 2-4 REAL moments from the video (only moments
+  that are in the frames: campus, dorm, food, friends, her getting ready ...) with the creator cut
+  out in front of it with a thin white sticker outline; OR, if the video is one place (a GRWM),
+  one bright close photo of her in that real place. No invented places, items or people.
+- headline (hook_lines): the niche's format words in big caps, 1-2 lines, e.g. "COLLEGE DAY IN MY
+  LIFE", "GRWM + Q&A", "GAMEDAY VLOG" - true to the video.
+- label_text: a short sub-line under the headline in the niche's *asterisk* style, 2-5 words,
+  lowercase, TRUE to the video, e.g. "*university of alabama*", "*homecoming weekend*",
+  "*answering your questions*". It may be the most specific curiosity detail of the video.
+- highlight_line: -1.
+- collage_frames: 2-3 frame numbers of other real, bright, colourful moments for the collage
+  (campus, food, friends, place); [] for a one-place video.
+- No hearts, doodles, arrows, emoji, stickers or icons; the only text is headline + sub-line.""",
+    },
 }
 
 
@@ -182,24 +212,67 @@ def limits(style=None) -> dict:
     return lim
 
 
-def frames(video: Path, outdir: Path):
+def face_times(video: Path, dur: float, want: int = 4, step: float = 2.0):
+    """Seconds where a big, sharp, frontal face is on screen (OpenCV), best first, >= 12 s apart.
+    For vlogs where the creator's clear face is rare (manual runs had to hunt for it by hand)."""
+    try:
+        import cv2
+    except Exception:  # noqa: BLE001
+        return []
+    casc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    cap = cv2.VideoCapture(str(video))
+    hits, t = [], 1.0
+    while t < dur - 0.5:
+        cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+        ok, img = cap.read()
+        if ok:
+            g = cv2.cvtColor(cv2.resize(img, (360, int(img.shape[0] * 360 / img.shape[1]))), cv2.COLOR_BGR2GRAY)
+            fs = casc.detectMultiScale(g, 1.1, 6, minSize=(60, 60))
+            if len(fs):
+                x, y, w, h = max(fs, key=lambda f: f[2] * f[3])
+                sharp = cv2.Laplacian(g[y:y + h, x:x + w], cv2.CV_64F).var()
+                hits.append((w * h * min(sharp, 400), round(t, 1)))
+        t += step
+    cap.release()
+    picked = []
+    for _, s in sorted(hits, reverse=True):
+        if all(abs(s - p) >= 12 for p in picked):
+            picked.append(s)
+        if len(picked) >= want:
+            break
+    return sorted(picked)
+
+
+def frames(video: Path, outdir: Path, n: int = None, faces: int = 0):
+    """n frames evenly through the video (+ `faces` extra frames where a face detector finds her face).
+    Returns [(index, seconds, small.jpg, full.jpg), ...]; extra face frames come last."""
     outdir.mkdir(parents=True, exist_ok=True)
+    n = n or N_FRAMES
     dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                 "-of", "csv=p=0", str(video)], capture_output=True, text=True).stdout)
+    times = [dur * (i + 0.5) / n for i in range(n)]
+    if faces:
+        extra = face_times(video, dur, faces)
+        print(f"face scan: {extra}")
+        times += extra
     out = []
-    for i in range(N_FRAMES):
-        t = dur * (i + 0.5) / N_FRAMES
+    for i, t in enumerate(times):
         small, full = outdir / f"f{i:02d}.jpg", outdir / f"full_f{i:02d}.jpg"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(video),
                         "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "3", str(small)], check=True)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(video),
                         "-frames:v", "1", "-q:v", "2", str(full)], check=True)
         out.append((i, round(t, 1), small, full))
+    out = FrameList(out)
+    out.n_even = n          # frames from index n on are the face-scan extras
     return out
 
 
+class FrameList(list):
+    n_even = 0
+
+
 def plan(fr, caption: str, lang: str, avoid=None, style=None) -> dict:
-    client = anthropic.Anthropic()
     system, schema = SYSTEM, SCHEMA
     if style in STYLES:
         system = SYSTEM + "\n" + STYLES[style]["notes"]
@@ -207,35 +280,45 @@ def plan(fr, caption: str, lang: str, avoid=None, style=None) -> dict:
         schema["required"] += ["label_text", "highlight_line"]
         schema["properties"]["label_text"] = {"type": "string"}
         schema["properties"]["highlight_line"] = {"type": "integer"}
+        if STYLES[style].get("collage"):
+            schema["required"].append("collage_frames")
+            schema["properties"]["collage_frames"] = {"type": "array", "items": {"type": "integer"}}
     content = []
+    nf = getattr(fr, "n_even", len(fr))
     for i, t, small, _ in fr:
-        content.append({"type": "text", "text": f"f{i:02d} at {t}s"})
+        content.append({"type": "text", "text": f"f{i:02d} at {t}s" + (" (FACE)" if i >= nf else "")})
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                     "data": base64.b64encode(small.read_bytes()).decode()}})
     content.append({"type": "text", "text": f"Caption: {caption}\nThumbnail text language: {lang}"})
     if avoid:
         content.append({"type": "text", "text": "Hooks this channel already used (write a DIFFERENT one, "
                         "never repeat or closely copy these): " + " / ".join(avoid)})
-    resp = client.messages.create(
-        model="claude-opus-5-5",
-        max_tokens=16000,
-        system=system,
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
-        messages=[{"role": "user", "content": content}],
-    )
-    if resp.stop_reason == "refusal":
-        raise SystemExit("Claude declined this video")
-    text = next(b.text for b in resp.content if b.type == "text")
-    u = resp.usage
-    cost = u.input_tokens * 4e-6 + u.output_tokens * 20e-6
-    print(f"claude: {u.input_tokens} in / {u.output_tokens} out tokens ~ ${cost:.3f}")
-    p = json.loads(text)
+    # API key first, then the Claude subscription (owner 2026-12-19); raises when neither works
+    p = claude_call.structured(system, content, schema, model="claude-opus-5-5", max_tokens=16000)
     p["_lang"], p["_style"] = lang, style
     return p
 
 
+def _text_spec_college(p: dict) -> str:
+    lines = [ln.strip() for ln in (p.get("hook_lines") or [p["hook_text"]]) if ln.strip()]
+    quoted = ", ".join(f'line {i + 1}: "{ln}"' for i, ln in enumerate(lines))
+    sub = (p.get("label_text") or "").strip()
+    accent = p.get("accent_color", "#C8102E")
+    subs = (f' Directly under it one smaller sub-line in italic bold lowercase, {accent} letters with a thin white '
+            f'outline: "{sub}".' if sub else "")
+    return ("THUMBNAIL TEXT - paint it into the image yourself, EXACTLY these characters, nothing more, nothing "
+            f"less, every character complete and correct: the headline, {len(lines)} line(s): {quoted}. Huge white "
+            "capital letters in an extra-bold clean sans-serif (like Montserrat Black), a thin dark outline and a "
+            f"soft dark drop shadow so it reads on any background.{subs} Place the text block on the "
+            f"{p.get('text_side', 'left')} half (it may also run across the upper middle), as large as fits, never "
+            "over her face, and keep the bottom-right corner clear. Apart from this there is NO other text, "
+            "letters, numbers, logos, watermark, captions, stickers, icons or emoji anywhere.")
+
+
 def text_spec(p: dict) -> str:
     """The exact headline the image model must paint (owner: no code-drawn text)."""
+    if STYLES.get(p.get("_style"), {}).get("collage"):
+        return _text_spec_college(p)
     lines = [ln.strip() for ln in (p.get("hook_lines") or [p["hook_text"]]) if ln.strip()]
     side, accent = p.get("text_side", "left"), p.get("accent_color", "#E0102F")
     jp = str(p.get("_lang", "")).lower().startswith("jap")
@@ -260,8 +343,33 @@ def text_spec(p: dict) -> str:
             "letters, numbers, logos, watermark, captions, stickers or emoji anywhere.")
 
 
+def _image_college(p: dict, fr, feedback: str = "", edit: Image.Image = None) -> Image.Image:
+    picks = [p["hero_frame"]] + [i for i in p["face_frames"] if i != p["hero_frame"]][:2]
+    picks += [i for i in p.get("collage_frames", []) if i not in picks][:3]
+    picks = [i for i in picks if 0 <= i < len(fr)]
+    parts = [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(fr[i][3].read_bytes()).decode()}}
+             for i in picks]
+    if edit is not None:
+        buf = io.BytesIO()
+        edit.save(buf, "JPEG", quality=92)
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}})
+        parts.append({"text": "The LAST attached image is the current thumbnail; the others are real frames from the "
+                              "video. Edit the current thumbnail and change ONLY this: " + feedback + " Keep everything "
+                              "else exactly as it is. " + text_spec(p) + " 16:9."})
+        return _vertex(parts)
+    parts.append({"text": "The attached images are real frames from one vertical phone vlog. Make a 16:9 YouTube "
+                          "thumbnail. IDENTITY LOCK: the young woman must be the same real person as in the frames - "
+                          "identical face, eyes, brows, nose, lips, face shape, skin tone, hair, jewellery and clothes; "
+                          "do not beautify, slim or change her. Never copy the creator's on-screen captions. Show only "
+                          "places, people and things that are in these frames. " + p["image_brief"] + " "
+                          + text_spec(p) + (" " + feedback if feedback else "")})
+    return _vertex(parts)
+
+
 def image(p: dict, fr, feedback: str = "", edit: Image.Image = None) -> Image.Image:
     """Make the thumbnail; with edit=<previous image> the model changes only what feedback asks."""
+    if STYLES.get(p.get("_style"), {}).get("collage"):
+        return _image_college(p, fr, feedback, edit)
     refs = [fr[p["hero_frame"]][3]] + [fr[i][3] for i in p["face_frames"] if i != p["hero_frame"]][:2]
     parts = [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(r.read_bytes()).decode()}}
              for r in refs]
@@ -338,7 +446,7 @@ def review(candidate: Image.Image, p: dict, fr) -> dict:
     nothing in it that the video does not show (owner 2026-11-12)."""
     buf = io.BytesIO()
     candidate.save(buf, "JPEG", quality=88)
-    content = [{"type": "text", "text": "REAL frames from the video, f00..f11:"}]
+    content = [{"type": "text", "text": f"REAL frames from the video, f00..f{len(fr) - 1:02d}:"}]
     for i, t, small, _ in fr:
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                     "data": base64.b64encode(small.read_bytes()).decode()}})
@@ -366,11 +474,7 @@ def review(candidate: Image.Image, p: dict, fr) -> dict:
                  "place, extra people. Ignore light, colour, angle, blur, crop and the headline itself. The same "
                  "kind of item in a slightly different arrangement is fine. [] if none.\n"
                  f"What happens in the video: {p.get('what_happens', '')}"}]
-    resp = anthropic.Anthropic().messages.create(
-        model="claude-opus-5-5", max_tokens=4000,
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": CHECK_SCHEMA}},
-        messages=[{"role": "user", "content": content}])
-    return json.loads(next(b.text for b in resp.content if b.type == "text"))
+    return claude_call.structured("", content, CHECK_SCHEMA, model="claude-opus-5-5", max_tokens=4000)
 
 
 def tone(img: Image.Image, side: str = "left", style=None) -> dict:
@@ -399,7 +503,7 @@ def tone(img: Image.Image, side: str = "left", style=None) -> dict:
         if m > seam[0]:
             seam = (m, x, sum(d.histogram()[13:]) / 360)
     why = []
-    if seam[0] >= 27 and seam[2] >= 0.5:
+    if seam[0] >= 27 and seam[2] >= 0.5 and not STYLES.get(style, {}).get("collage"):   # collages are normal there
         why.append(f"hard vertical edge at {seam[1] / 640:.0%} of the width - looks like a split screen or pasted panel")
     if lum > LUM_MAX:
         why.append(f"too bright (mean luminance {lum:.0f}, max {LUM_MAX})")
