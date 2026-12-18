@@ -1174,9 +1174,10 @@ def _handle_upload_failure(channel: Dict[str, Any], video: Dict[str, Any],
 # first; when none is left, the all-time most viewed clip above the floor. A new viral clip
 # therefore always jumps the queue. Adverts are dropped by caption here and by Claude later.
 
+# Not "giveaway"/"free merch": the creator's best clips are free-food buyouts for small vendors.
 _AD_RE = re.compile(r"#ad\b|#sponsored|#partner\b|paid partnership|\bsponsored\b|#gifted|"
-                    r"use (my )?code|promo code|discount code|link in (my )?bio|\bmerch\b|giveaway|"
-                    r"affiliate|% off", re.I)
+                    r"use (my )?code|promo code|discount code|link in (my )?bio|merch link|my merch|"
+                    r"pre ?order|affiliate|% off", re.I)
 
 
 def _viral_cfg(channel: Dict[str, Any]) -> Dict[str, Any]:
