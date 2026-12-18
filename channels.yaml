@@ -2,8 +2,10 @@
 
 channels:
   - id: channel_1
-    # TikTok handle changed 2026-07-25 (old @101aguafrescas account is gone).
-    tiktok_username: "101nightmarketlosangeles"
+    # Owner 2026-12-18: new source creator The Taco Fiend (street food / taco reviews, mostly
+    # 3 min+ clips) so the channel can grow long-form watch hours. Old videos made private,
+    # channel name and picture unchanged. (Before: @101nightmarketlosangeles, 15 s clips.)
+    tiktok_username: "thetacofiend"
     youtube_channel_name: "101aguafrescas"
     # The Google account that owns this YouTube channel (supplied by the user).
     owner_email: "zahidkhandrishak7886@gmail.com"
@@ -13,20 +15,44 @@ channels:
     videos_per_day: 2
     description_footer: ""
     default_tags:
-      - aguafrescas
-      - viral
-      - trending
+      - tacos
+      - street food
+      - food review
+      - mexican food
+      - foodie
     youtube_category_id: "22"
     enabled: true
     # Long uploads get a Claude-written title + description in this language (owner 2026-11-12, long only)
     ai_longform_metadata: English
     max_retry_days: 7
     shorts_max_seconds: 180
-    upload_mode: popular_split
-    # Slot 1 = newest short, Slot 2 = most-viewed short. Photo/slideshow posts are
-    # ignored automatically (dropped at fetch + audio-only download skipped).
-    # Higher candidate budget so the popular slot can skip past viral photo posts.
-    max_download_candidates: 20
+    # Owner 2026-12-18: 1 LONG + 1 Short a day. Slot 1 (22:00 UTC, 5 PM ET) = one clip over
+    # 3 min uploaded as a normal long video; slot 2 (00:00 UTC, 7 PM ET) = one Short.
+    # Recent viral first (last 45 days, >=200K views, newest first); when none is left, the
+    # all-time most viewed (>=100K). Adverts skipped (caption words + Claude check).
+    upload_mode: viral_long_short
+    viral:
+      slot_kinds: {1: long, 2: short}
+      recent_days: 45
+      long_min_views: 200000
+      short_min_views: 200000
+      floor_views: 100000
+      short_min_seconds: 10
+    # Whole profile saved once (GitHub runners often cannot page a 600+ video profile);
+    # live listing of the newest clips is merged on top with fresh view counts.
+    source_catalog: data/source_catalog_thetacofiend.json
+    max_download_candidates: 6
+    # Claude writes the title + description of BOTH the long video and the Short.
+    ai_niche: >-
+      US street-food and taco review channel: a taco reviewer visits taco stands, food trucks
+      and local spots, rates the food and often helps small vendors. Audience: US food lovers.
+      Winning titles name the food and the hook: the price, the verdict, the vendor's story or
+      the surprise (e.g. "This $2 Taco Stand Has a 2-Hour Line", "I Rated Every Taco at This
+      Hidden Stand"). Use a price, rating, place or vendor name ONLY if the caption states it or
+      it is clearly readable in the frames. Never call it the "best" unless the caption does.
+    thumbnail_style: street_food
+    # Never re-upload the channel's own old videos on an empty day (old ones are private).
+    repost_fallback: false
     slot_publish_times_utc:
       1: "22:00"   # PUBLIC at 6 PM ET (US)
       2: "00:00"   # PUBLIC at 8 PM ET (US)

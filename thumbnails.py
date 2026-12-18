@@ -182,8 +182,9 @@ def main():
                                              a.channel, r["tiktok_video_id"])
             if yt_title:   # the thumbnail text must not just repeat the video's title
                 recent = recent + [yt_title]
-            plan = at.plan(fr, r["tiktok_title"] or "", a.lang, avoid=recent)
-            base, how = at.build_base(plan, fr)
+            style = channel.get("thumbnail_style")   # per-niche look (e.g. street_food for ch1)
+            plan = at.plan(fr, r["tiktok_title"] or "", a.lang, avoid=recent, style=style)
+            base, how = at.build_base(plan, fr, style=style)
             thumb = at.add_text(base.copy(), plan.get("hook_lines") or [plan["hook_text"]],
                                 plan["text_side"], plan["accent_color"])
             out = work / "thumb.jpg"

@@ -19,7 +19,10 @@ Horizontal source videos (width >= height) are NEVER converted:
   - dual:          upload once as regular video; both format_type rows marked done
 """
 
+import json
 import logging
+import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional
@@ -41,7 +44,8 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).parent.parent
 DOWNLOADS_DIR = PROJECT_ROOT / "downloads"
 
-VALID_UPLOAD_MODES = {"short_only", "dual", "longform_only", "split", "trim_dual", "tiered_split", "popular_split"}
+VALID_UPLOAD_MODES = {"short_only", "dual", "longform_only", "split", "trim_dual", "tiered_split", "popular_split",
+                      "viral_long_short"}
 
 
 class TikTokUnreachableError(Exception):
@@ -158,6 +162,9 @@ def run_channel(channel: Dict[str, Any], slot: int, dry_run: bool = False) -> Di
                     _run_longform_only(channel, video, slot, run_id, dry_run, result)
                 else:
                     _run_short_only(channel, video, slot, run_id, dry_run, result)
+            elif upload_mode == "viral_long_short":
+                # Slot 1 -> the original clip as a normal LONG video (>3 min), slot 2 -> a Short.
+                _run_viral_long_short(channel, video, slot, run_id, dry_run, result)
             elif upload_mode == "popular_split":
                 # Both slots upload a Short. Slot 1 = newest, slot 2 = most-viewed.
                 _run_short_only(channel, video, slot, run_id, dry_run, result)
@@ -766,6 +773,11 @@ def _pick_next_video(channel: Dict[str, Any], slot: int,
     if upload_mode == "tiered_split" and slot == 2:
         return _pick_tiered_split_longform(channel, exclude_ids=exclude_ids)
 
+    # viral_long_short (owner 2026-12-18, ch1): slot 1 = one LONG clip, slot 2 = one Short;
+    # recent viral clips first, then the all-time most viewed. Has its own retry handling.
+    if upload_mode == "viral_long_short":
+        return _pick_viral_long_short(channel, slot, exclude_ids=exclude_ids)
+
     # popular_split slot 2 = the most-VIEWED unposted TikTok (slot 1 stays newest).
     if upload_mode == "popular_split" and slot == 2:
         return _pick_most_popular(channel, exclude_ids=exclude_ids)
@@ -1152,3 +1164,173 @@ def _handle_upload_failure(channel: Dict[str, Any], video: Dict[str, Any],
         max_retries=channel.get("max_retry_days", 3),
         format_type=format_type,
     )
+
+
+# ── viral_long_short (owner 2026-12-18, channel_1 / TikTok @thetacofiend) ─────────────
+# One LONG video (the creator's original vertical clip over 3 min, uploaded as a normal long
+# video) and one Short a day. Owner: "pehle viral videos upload kro aur latest ho, agr latest
+# mein viral khatam ho jaye then popular se b sth sth krty rehna".
+# Every day: clips of the last `recent_days` days that already reached the view bar, newest
+# first; when none is left, the all-time most viewed clip above the floor. A new viral clip
+# therefore always jumps the queue. Adverts are dropped by caption here and by Claude later.
+
+_AD_RE = re.compile(r"#ad\b|#sponsored|#partner\b|paid partnership|\bsponsored\b|#gifted|"
+                    r"use (my )?code|promo code|discount code|link in (my )?bio|\bmerch\b|giveaway|"
+                    r"affiliate|% off", re.I)
+
+
+def _viral_cfg(channel: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = {"slot_kinds": {1: "long", 2: "short"}, "recent_days": 45,
+           "long_min_views": 200_000, "short_min_views": 200_000, "floor_views": 100_000,
+           "short_min_seconds": 10}
+    cfg.update(channel.get("viral") or {})
+    cfg["slot_kinds"] = {int(k): v for k, v in cfg["slot_kinds"].items()}
+    return cfg
+
+
+def _slot_kind(channel: Dict[str, Any], slot: int) -> str:
+    return _viral_cfg(channel)["slot_kinds"].get(int(slot), "short")
+
+
+def _kind_ok(kind: str, dur, cfg: Dict[str, Any], max_short: float) -> bool:
+    if not dur:
+        return False
+    if kind == "long":
+        return float(dur) > max_short
+    return cfg["short_min_seconds"] <= float(dur) <= max_short
+
+
+def _source_catalog(channel: Dict[str, Any], user: str) -> list:
+    """The creator's whole profile (ids, captions, lengths, views) saved in the repo, because
+    GitHub runners often cannot page through a big TikTok profile. Live data overrides it."""
+    path = channel.get("source_catalog")
+    if not path:
+        return []
+    try:
+        data = json.loads((Path(__file__).resolve().parent.parent / path).read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[%s] source catalog %s unreadable: %s", channel["id"], path, exc)
+        return []
+    out = []
+    for e in data:
+        e = dict(e)
+        e["id"] = str(e["id"])
+        e.setdefault("url", f"https://www.tiktok.com/@{user}/video/{e['id']}")
+        out.append(e)
+    return out
+
+
+def _pick_viral_long_short(channel: Dict[str, Any], slot: int,
+                           exclude_ids: Optional[set] = None) -> Optional[Dict[str, Any]]:
+    channel_id = channel["id"]
+    exclude_ids = {str(x) for x in (exclude_ids or set())}
+    cfg = _viral_cfg(channel)
+    kind = _slot_kind(channel, slot)
+    max_short = float(channel.get("shorts_max_seconds", 180))
+    user = channel["tiktok_username"]
+
+    pool: Dict[str, Dict[str, Any]] = {e["id"]: e for e in _source_catalog(channel, user)}
+    n_cat = len(pool)
+    live = get_profile_videos(user)
+    if live is None and not pool:
+        raise TikTokUnreachableError(f"TikTok profile @{user} is unreachable after retries")
+    for e in live or []:
+        vid = str(e["id"])
+        pool[vid] = {**pool.get(vid, {}), **{k: v for k, v in e.items() if v is not None}, "id": vid}
+    logger.info("[%s] slot %d (%s): %d clips known (%d live, %d from catalog)",
+                channel_id, slot, kind, len(pool), len(live or []), n_cat)
+
+    # A clip that failed before and is due again goes first (only if it fits this slot).
+    for r in db.get_videos_for_retry(channel_id, date.today()):
+        vid = str(r["tiktok_video_id"])
+        e = pool.get(vid)
+        if vid in exclude_ids or e is None or not _kind_ok(kind, e.get("duration"), cfg, max_short):
+            continue
+        logger.info("[%s] slot %d: retrying %s", channel_id, slot, vid)
+        return {**e, "url": r.get("tiktok_url") or e.get("url"),
+                "title": r.get("tiktok_title") or e.get("title")}
+
+    posted = {str(x) for x in db.get_posted_video_ids(channel_id, upload_mode="viral_long_short")}
+    min_views = cfg["long_min_views"] if kind == "long" else cfg["short_min_views"]
+    now = time.time()
+    cands = [e for e in pool.values()
+             if e["id"] not in posted and e["id"] not in exclude_ids
+             and _kind_ok(kind, e.get("duration"), cfg, max_short)
+             and not _AD_RE.search(f"{e.get('title') or ''} {e.get('description') or ''}")]
+    recent = [e for e in cands if (e.get("view_count") or 0) >= min_views
+              and now - (e.get("timestamp") or 0) <= cfg["recent_days"] * 86400]
+    if recent:
+        recent.sort(key=lambda e: e.get("timestamp") or 0, reverse=True)
+        video, why = recent[0], "recent viral"
+    else:
+        popular = [e for e in cands if (e.get("view_count") or 0) >= cfg["floor_views"]]
+        if not popular:
+            logger.info("[%s] slot %d: no %s clip left above %d views", channel_id, slot, kind,
+                        cfg["floor_views"])
+            return None
+        popular.sort(key=lambda e: e.get("view_count") or 0, reverse=True)
+        video, why = popular[0], "most viewed"
+    db.record_video_seen(channel_id, video, format_type="longform" if kind == "long" else "short")
+    logger.info("[%s] slot %d %s pick (%s): %s | %s views | %ss | %d days old | '%s'",
+                channel_id, slot, kind, why, video["id"], video.get("view_count"), video.get("duration"),
+                int((now - (video.get("timestamp") or now)) / 86400), (video.get("title") or "")[:80])
+    return video
+
+
+def _run_viral_long_short(channel, video, slot, run_id, dry_run, result):
+    channel_id = channel["id"]
+    kind = _slot_kind(channel, slot)
+    fmt = "longform" if kind == "long" else "short"
+
+    local_file = _download_with_retry(channel, video, dry_run)
+    if local_file is None:
+        _handle_download_failure(channel, video, "Download failed after retries", format_type=fmt)
+        db.finish_run(run_id, "failed", error_message="Download failed")
+        result["status"] = "failed"
+        result["error"] = "Download failed"
+        return
+
+    def _skip(reason):
+        db.mark_skipped(channel_id, video, reason=reason, format_type=fmt)
+        cleanup_download(local_file)
+        db.finish_run(run_id, "skipped")
+        result["status"] = "failed"
+        result["error"] = reason
+        result["retry_next_candidate"] = True
+
+    title = desc = None
+    if not dry_run:
+        dur = get_video_duration(local_file) or video.get("duration") or 0
+        if not _kind_ok(kind, dur, _viral_cfg(channel), float(channel.get("shorts_max_seconds", 180))):
+            return _skip(f"length {float(dur):.0f}s does not fit the {kind} slot")
+        lang = channel.get("ai_longform_metadata")
+        if lang:
+            from . import ai_metadata
+            meta = ai_metadata.write(local_file, video.get("title") or "", lang, channel_id, video["id"],
+                                     db._get_db_path(), niche=channel.get("ai_niche"), kind=kind)
+            if meta and meta.get("is_ad"):
+                logger.info("[%s] Claude says %s is an advert - skipping it", channel_id, video["id"])
+                return _skip("advert / sponsored clip (Claude)")
+            if meta:
+                title, desc = meta["title"], meta["description"]
+
+    youtube_id = _upload_video(channel, video, local_file, kind == "short", slot, dry_run,
+                               title_override=title, description_override=desc)
+    if youtube_id:
+        if not dry_run:
+            db.mark_uploaded(channel_id, video["id"], youtube_id, format_type=fmt,
+                             tiktok_url=video.get("url"), tiktok_title=video.get("title"),
+                             tiktok_timestamp=video.get("timestamp"))
+            db.finish_run(run_id, "success", videos_uploaded=1)
+        else:
+            db.finish_run(run_id, "dry_run", videos_uploaded=0)
+        cleanup_download(local_file)
+        result["status"] = "success"
+        result["video_uploaded"] = title or video.get("title", video["id"])
+        result["youtube_url"] = f"https://www.youtube.com/watch?v={youtube_id}"
+        logger.info("[%s] Uploaded %s: %s", channel_id, kind, result["youtube_url"])
+    else:
+        _handle_upload_failure(channel, video, "Upload returned no video ID", format_type=fmt)
+        db.finish_run(run_id, "failed", error_message="Upload returned no video ID")
+        result["status"] = "failed"
+        result["error"] = "Upload returned no video ID"

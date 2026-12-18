@@ -148,6 +148,31 @@ colour wording above where they differ; still never white/pastel empty areas or 
   amount when the video has one (「15点」「1週間分」「卵まるごと」).
 - highlight_line: index of the hook line printed in YELLOW (the others are white), or -1.""",
     },
+    # street_food = US taco / street-food review clips (channel 101aguafrescas, source
+    # TikTok @thetacofiend, owner 2026-12-18: "make best thumbnails ... in this niche").
+    "street_food": {
+        "limits": {"SAT_MIN": 70, "LUM_MAX": 160, "WHITE_MAX": 0.18},   # incl. the white headline
+        "notes": """
+NICHE STYLE - US street-food / taco review videos (owner 2026-12-18). Copy what the most-clicked
+food-review thumbnails do (these rules override the general wording above where they differ):
+- image_brief: the FOOD is the hero - one huge, sharp, mouth-watering close-up of the real dish
+  from the video (e.g. the taco with salsa dripping, birria dipped in consome, al pastor off the
+  trompo, melted cheese pull) filling the half OPPOSITE text_side, warm appetising light, rich
+  true colours (reds, oranges, greens), shallow depth of field. Only the food, drinks and places
+  that are in the frames - never add a dish, garnish, drink or sign that is not in the video.
+- If the reviewer's face is clearly visible in the frames, show him next to the food on that
+  same half with a big real reaction (eyes wide, mid-bite, thumbs up) - same face per the
+  IDENTITY RULE. If his face never appears, food and hands only.
+- Background: the real stand, truck, grill or street from the frames, softly blurred and warm.
+- ONE continuous photo edge to edge; no collage, no split screen, no blurred side panel.
+- No readable signs, menus or brand names in the picture (keep them soft or out of frame).
+- label_text: "" (this niche uses no label).
+- hook_lines: 1-2 SHORT lines, 1-4 words in all, ALL CAPS, the strongest TRUE hook of this
+  clip: a price only if the caption or the frames show it ("$1 TACOS"), a verdict ("10/10?",
+  "WORTH THE LINE?"), a superlative only if the caption says it ("BEST IN LA?"), or the
+  surprise ("HIDDEN TACO STAND").
+- highlight_line: index of the line printed in YELLOW (the number/price line if any), or -1.""",
+    },
 }
 
 
@@ -217,7 +242,7 @@ def text_spec(p: dict) -> str:
     font = ("an extra-heavy, very bold Japanese gothic sans-serif (like Noto Sans JP Black)" if jp
             else "an extra-heavy condensed bold sans-serif (like Impact)")
     quoted = ", ".join(f'line {i + 1}: "{ln}"' for i, ln in enumerate(lines))
-    if p.get("_style") == "jp_vlog":
+    if p.get("_style") in STYLES:
         hl = p.get("highlight_line", -1)
         colours = "; ".join(f'line {i + 1} {"bright yellow" if i == hl else "white"}' for i in range(len(lines)))
         label = (p.get("label_text") or "").strip()

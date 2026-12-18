@@ -26,9 +26,10 @@ N_FRAMES = 8
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["what_happens", "title", "description"],
+    "required": ["what_happens", "is_ad", "title", "description"],
     "properties": {
         "what_happens": {"type": "string"},
+        "is_ad": {"type": "boolean"},
         "title": {"type": "string"},
         "description": {"type": "string"},
     },
@@ -56,7 +57,15 @@ DESCRIPTION: 2-4 short lines that describe the moment warmly in the same languag
 happens, the feeling), one gentle line inviting viewers to subscribe / comment, then a last
 line with 3-5 relevant hashtags. No links, no timestamps, no made-up facts (names, ages,
 places, prices) that the caption does not state - this also applies to the hashtags (no
-#3歳 / #3yearsold etc. unless the caption says the age). Under 600 characters."""
+#3歳 / #3yearsold etc. unless the caption says the age). Under 600 characters.
+
+IS_AD: true only when the clip is mainly an advert - a paid partnership, a promo code, a
+product, app or merch pitch, a giveaway or a "link in bio" plug. A normal review of food or a
+place (even when it names the restaurant or vendor) is NOT an advert: false.
+
+When the request says the upload is a YouTube SHORT, write a Shorts title: 30-60 characters,
+the hook first, at most one emoji; the description is 1-2 short lines plus 3-5 hashtags.
+When a CHANNEL NICHE is given, follow its title style."""
 
 
 def _frames(video: Path, outdir: Path) -> List[Path]:
@@ -103,7 +112,7 @@ def title_for(db_path: Path, channel_id: str, tiktok_video_id: str) -> Optional[
 
 
 def write(video_path: Path, caption: str, lang: str, channel_id: str, tiktok_video_id: str,
-          db_path: Path) -> Optional[dict]:
+          db_path: Path, niche: Optional[str] = None, kind: str = "long") -> Optional[dict]:
     """Return {"title", "description"} or None (caller keeps the old caption-based text)."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         logger.info("[%s] ai_metadata: no ANTHROPIC_API_KEY - using caption", channel_id)
@@ -116,7 +125,10 @@ def write(video_path: Path, caption: str, lang: str, channel_id: str, tiktok_vid
                 content.append({"type": "text", "text": f"frame {i + 1}"})
                 content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                             "data": base64.b64encode(f.read_bytes()).decode()}})
-        content.append({"type": "text", "text": f"Original caption: {caption or '(none)'}\nLanguage: {lang}"})
+        content.append({"type": "text", "text": f"Original caption: {caption or '(none)'}\nLanguage: {lang}\n"
+                        f"Upload type: {'YouTube SHORT' if kind == 'short' else 'LONG YouTube video'}"})
+        if niche:
+            content.append({"type": "text", "text": "CHANNEL NICHE: " + niche})
         used = recent_titles(db_path, channel_id)
         if used:
             content.append({"type": "text", "text": "Titles this channel already used (write a clearly "
@@ -140,7 +152,7 @@ def write(video_path: Path, caption: str, lang: str, channel_id: str, tiktok_vid
             con.execute("INSERT OR REPLACE INTO ai_metadata VALUES (?,?,?,?,?)",
                         (tiktok_video_id, channel_id, title, desc, datetime.utcnow().isoformat()))
         con.close()
-        return {"title": title, "description": desc}
+        return {"title": title, "description": desc, "is_ad": bool(d.get("is_ad"))}
     except Exception as exc:  # noqa: BLE001 - never block an upload
         logger.warning("[%s] ai_metadata failed, using caption: %s", channel_id, str(exc)[:200])
         return None

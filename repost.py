@@ -313,6 +313,11 @@ def main() -> int:
     if not channel or not channel.get("enabled", True):
         log.info("%s not configured/enabled — nothing to do", a.channel)
         return 0
+    if channel.get("repost_fallback", True) is False:
+        # Owner 2026-12-18 (ch1): old videos were made private and a new creator started;
+        # there is a big backlog, so never re-upload the channel's own videos.
+        log.info("%s: repost fallback is switched off for this channel", a.channel)
+        return 0
     if not os.environ.get("YT_API_KEY") or not os.environ.get("YT_CHANNEL_ID"):
         log.warning("YT_API_KEY / YT_CHANNEL_ID missing — repost fallback disabled")
         return 0
