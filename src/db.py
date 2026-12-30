@@ -581,6 +581,26 @@ def get_todays_longform_video(channel_id: str) -> Optional[Dict]:
     return dict(row) if row else None
 
 
+def get_todays_slot_upload(channel_id: str, slot: int) -> Optional[str]:
+    """YouTube id of the video this slot uploaded today. None when unknown, or when the slot
+    already had its one replacement (two successful runs)."""
+    conn = get_connection()
+    today = date.today().isoformat()
+    runs = conn.execute("""
+        SELECT started_at, completed_at FROM runs
+        WHERE channel_id = ? AND run_date = ? AND slot = ? AND status = 'success' ORDER BY id DESC
+    """, (channel_id, today, slot)).fetchall()
+    row = None
+    if len(runs) == 1:
+        row = conn.execute("""
+            SELECT youtube_video_id FROM posted_videos
+            WHERE channel_id = ? AND status = 'uploaded' AND youtube_video_id IS NOT NULL
+              AND posted_at >= ? AND posted_at <= ? ORDER BY posted_at DESC LIMIT 1
+        """, (channel_id, runs[0][0], runs[0][1])).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
 def slot_already_ran(channel_id: str, slot: int) -> bool:
     """True if this slot already completed successfully today (prevents double-runs)."""
     conn = get_connection()

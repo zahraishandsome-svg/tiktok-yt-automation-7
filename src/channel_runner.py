@@ -36,6 +36,7 @@ from .tiktok_downloader import (
     is_short_video, cleanup_download, cleanup_stale_downloads, _PROFILE_BATCH,
 )
 from .youtube_uploader import get_authenticated_client, upload_video
+from . import blocked_check
 from . import youtube_channel_index as yt_index
 from .video_converter import (convert_to_4_3_blurred, trim_video, is_ffmpeg_available,
                               is_vertical as _file_is_vertical, get_video_duration)
@@ -51,6 +52,15 @@ VALID_UPLOAD_MODES = {"short_only", "dual", "longform_only", "split", "trim_dual
 
 class TikTokUnreachableError(Exception):
     """Raised when the TikTok profile fetch fails after all retries."""
+
+
+def _todays_video_lost(channel: Dict[str, Any], slot: int) -> Optional[str]:
+    """Today's video of this slot is up, but blocked in the channel's own country (song claim)."""
+    if not channel.get("replace_blocked"):
+        return None
+    video_id = db.get_todays_slot_upload(channel["id"], slot)
+    why = blocked_check.lost_at_home(video_id, str(channel.get("home_country", "US")))
+    return f"{video_id} is {why}" if why else None
 
 
 def run_channel(channel: Dict[str, Any], slot: int, dry_run: bool = False) -> Dict[str, Any]:
@@ -78,10 +88,13 @@ def run_channel(channel: Dict[str, Any], slot: int, dry_run: bool = False) -> Di
     try:
         # Guard: don't double-run a slot that already succeeded today
         if db.slot_already_ran(channel_id, slot):
-            logger.info("[%s] Slot %d already ran successfully today — skipping", channel_id, slot)
-            db.finish_run(run_id, "skipped")
-            result["status"] = "skipped"
-            return result
+            lost = _todays_video_lost(channel, slot)
+            if not lost:
+                logger.info("[%s] Slot %d already ran successfully today — skipping", channel_id, slot)
+                db.finish_run(run_id, "skipped")
+                result["status"] = "skipped"
+                return result
+            logger.warning("[%s] Slot %d: today's video %s. The slot gets one other clip", channel_id, slot, lost)
 
         # Sync channel to DB registry
         db.upsert_channel(channel)
